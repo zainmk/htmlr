@@ -85,6 +85,9 @@ export function useNotes() {
   useEffect(() => storage.onFolderSync(setFolderSync), [])
   // The same, for reading: the last background read of the folder couldn't get through.
   const [folderReadFailed, setFolderReadFailed] = useState(false)
+  // The saved link to the folder doesn't answer at all (see storage.init) — retrying won't help, only
+  // choosing the folder again will.
+  const [folderUnresponsive, setFolderUnresponsive] = useState(false)
   // Whether the folder has been behind for a noticeable while. On a local disk it catches up within
   // a blink of every save, and a status that flickered each time would just be noise.
   const [folderSlow, setFolderSlow] = useState(false)
@@ -263,16 +266,33 @@ export function useNotes() {
     writeNoteIdToUrl(next?.id ?? null, false)
   }, [loadNoteList, markNoteOpened, saveStatus])
 
+  // The folder link that didn't answer at startup finally has. Until a folder is chosen again, that
+  // is — then this answer is about a link no longer in use, and storage reports null.
+  const awaitFolderAnswer = useCallback(async (): Promise<void> => {
+    const answer = await storage.whenFolderAnswers()
+    if (answer === null) return
+    setFolderUnresponsive(false)
+    if (answer === 'ready') {
+      void syncFromFolder()
+      return
+    }
+    // What startup would have shown, had the answer come in time — once what's been typed is saved.
+    await flushPending()
+    setStatus('needs-permission')
+  }, [flushPending, syncFromFolder])
+
   useEffect(() => {
     (async () => {
       try {
         const result = await storage.init()
         setStatus(result)
         setFolderName(storage.getDirectoryName())
+        const unresponsive = storage.isFolderUnresponsive()
+        setFolderUnresponsive(unresponsive)
         if (result === 'ready' || result === 'fallback') {
           await openFirstNote(await loadNoteList())
         }
-        if (result === 'ready') void syncFromFolder()
+        if (result === 'ready') void (unresponsive ? awaitFolderAnswer() : syncFromFolder())
       } catch (err) {
         // Storage couldn't be opened at all — IndexedDB blocked (Firefox private browsing, a
         // storage policy), or the folder read failed in a way init() doesn't classify. Without
@@ -282,7 +302,7 @@ export function useNotes() {
         setStatus('error')
       }
     })()
-  }, [loadNoteList, openFirstNote, syncFromFolder])
+  }, [loadNoteList, openFirstNote, syncFromFolder, awaitFolderAnswer])
 
   // Closing the tab, closing the installed-app window, or switching away on mobile inside the
   // 800ms debounce window would otherwise silently drop the last burst of typing — commit it the
@@ -324,6 +344,7 @@ export function useNotes() {
       await syncFromFolder()
       setStatus('ready')
       setFolderName(storage.getDirectoryName())
+      setFolderUnresponsive(storage.isFolderUnresponsive())
       await openFirstNote(await loadNoteList())
     }
     return ok
@@ -572,7 +593,7 @@ export function useNotes() {
 
   return {
     status, folderName, noteList, activeNote, saveStatus, titleConflict, openToken,
-    folderError: folderSync.error || folderReadFailed, folderSyncing: folderSlow,
+    folderError: folderSync.error || folderReadFailed, folderSyncing: folderSlow, folderUnresponsive,
     isUsingFolder: storage.isUsingFolder(),
     chooseDirectory, reconnect, continueWithoutFolder,
     openNote, createNote, updateTitle, updateContent, deleteNote, togglePin, reorderPinned, openNoteFile, retrySave,

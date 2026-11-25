@@ -29,6 +29,19 @@ const FILE_STAMPS_KEY = 'folderFileStamps'
 /** Files opened at once while reading the folder. A network share answers each request slowly, but
  *  answers several at a time just as quickly. */
 const READ_CONCURRENCY = 8
+/** How long the browser gets to answer a question about a folder link that it answers from its own
+ *  records — a permission check, whether two links are the same folder — before the link is taken
+ *  not to be answering. Normally that's instant; see init for when it never comes. */
+const LINK_ANSWER_MS = 3_000
+
+const NO_ANSWER = Symbol('no answer')
+
+/** Settles as `promise` does, or with NO_ANSWER once `ms` have passed, whichever is first. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof NO_ANSWER> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<typeof NO_ANSWER>(resolve => { timer = setTimeout(resolve, ms, NO_ANSWER) })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 
 interface FileStamp {
   size: number
@@ -36,6 +49,9 @@ interface FileStamp {
 }
 
 let dirHandle: FileSystemDirectoryHandle | null = null
+/** The saved folder link, while it hasn't answered the permission check at startup (see init), and
+ *  that check — still waiting, in case the answer is only late. */
+let unansweredLink: { dir: FileSystemDirectoryHandle; granted: Promise<boolean> } | null = null
 /** The folder read in progress, if any — so overlapping requests share one read. */
 let reading: { dir: FileSystemDirectoryHandle; promise: Promise<FolderReadResult> } | null = null
 
@@ -60,11 +76,18 @@ function invalidateIndex(): void {
   indexPromise = null
 }
 
-async function isSameFolder(a: FileSystemDirectoryHandle, b: FileSystemDirectoryHandle): Promise<boolean> {
+/** Whether two links point at the same folder — or null when that can't be told, because the browser
+ *  won't say (a link it doesn't answer for, see init). Pass `answers` false for a link already known
+ *  not to, rather than waiting out the limit again. */
+async function isSameFolder(a: FileSystemDirectoryHandle, b: FileSystemDirectoryHandle, answers: boolean): Promise<boolean | null> {
+  // A folder's name is part of its path, so different names settle it without asking.
+  if (a.name !== b.name) return false
+  if (!answers) return null
   try {
-    return await a.isSameEntry(b)
+    const same = await within(a.isSameEntry(b), LINK_ANSWER_MS)
+    return same === NO_ANSWER ? null : same
   } catch {
-    return false
+    return null
   }
 }
 
@@ -109,6 +132,10 @@ async function forEachConcurrently<T>(items: T[], limit: number, fn: (item: T) =
  *  old name, a deleted note) isn't imported back as a note. */
 async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<FolderReadResult> {
   const changed = new Set<string>()
+  // Another folder chosen meanwhile: nothing read from this one applies any more. Checked before every
+  // change to the cache, since the next folder's read only waits so long for this one to finish
+  // (see syncFromFolder).
+  const switched = () => dirHandle !== dir
   // Hold folder writes for the duration, so the files listed below can't change underneath it.
   await folderSync.pause()
   try {
@@ -140,7 +167,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
         // Unreadable right now — leave the cached copy (if any) alone and try again next time.
       }
     })
-    if (dirHandle !== dir) return { ok: true, changed } // switched folders mid-read; nothing here applies
+    if (switched()) return { ok: true, changed }
 
     // Taken now rather than up front: nothing has been written since (writes are held), and it
     // includes anything saved while the folder was being read.
@@ -148,6 +175,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
 
     const taken = new Set([...diskIds, ...index.keys()])
     for (let i = 0; i < fromDisk.length; i++) {
+      if (switched()) return { ok: true, changed }
       const note = fromDisk[i]
       const cleanId = slugify(note.title)
       if (cleanId === note.id || taken.has(cleanId) || removing.has(note.id)) continue
@@ -168,6 +196,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
     // directly) — unless the folder sync still owes the folder that note, in which case it simply
     // hasn't been written yet, or it was saved while the folder was being read.
     for (const [id, meta] of before) {
+      if (switched()) return { ok: true, changed }
       if (diskIds.has(id) || writing.has(id) || index.get(id) !== meta) continue
       if (await notesCache.updateIf(id, stored => stored?.updatedAt === meta.updatedAt, null)) {
         index.delete(id)
@@ -176,6 +205,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
     }
 
     for (const diskNote of fromDisk) {
+      if (switched()) return { ok: true, changed }
       if (removing.has(diskNote.id)) continue // a rename's old name or a deleted note, waiting to go
       const cached = index.has(diskNote.id) ? await notesCache.get(diskNote.id) : undefined
       if (cached && time(cached.updatedAt) > time(diskNote.updatedAt)) {
@@ -195,6 +225,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
       }
     }
 
+    if (switched()) return { ok: true, changed } // these stamps describe the other folder's files
     await kvStore.set(FILE_STAMPS_KEY, nextStamps)
     return { ok: true, changed }
   } catch {
@@ -202,7 +233,7 @@ async function reconcileFromDisk(dir: FileSystemDirectoryHandle): Promise<Folder
     // on as it is; the caller reports it and tries again later.
     return { ok: false, changed }
   } finally {
-    if (dirHandle === dir) folderSync.resume()
+    if (!switched()) folderSync.resume()
   }
 }
 
@@ -241,15 +272,49 @@ export const storage = {
     }
     const saved = await kvStore.get<FileSystemDirectoryHandle>(DIR_HANDLE_KEY)
     if (!saved) return 'needs-setup'
-
-    if (!(await verifyPermission(saved, false))) {
-      dirHandle = saved
-      return 'needs-permission'
-    }
     dirHandle = saved
+
+    // Normally answered at once: the browser checks its own records, it doesn't go to the folder. But
+    // Chrome 158 never answers anything about a folder link saved by an older version (seen with links
+    // from 148 and 149, and still so in 159), and waiting on it left the app on its loading spinner for
+    // good. Past the limit it opens from the cache instead, with the folder held: saves go to the cache
+    // and are queued for the folder, and nothing is tried on a link that doesn't answer. Choosing the
+    // folder again gets a link Chrome does answer for. A late answer still counts — whenFolderAnswers.
+    const granted = verifyPermission(saved, false)
+    const answer = await within(granted, LINK_ANSWER_MS)
+    if (answer === NO_ANSWER) {
+      unansweredLink = { dir: saved, granted }
+      return 'ready'
+    }
+    if (!answer) return 'needs-permission'
     // Opens straight from the cache. Reading the folder — slow over a remote share, and unable to
     // finish at all while it's unreachable — happens afterwards, in the background: syncFromFolder.
     await folderSync.connect(saved)
+    return 'ready'
+  },
+
+  /** True while the saved folder link hasn't answered (see init): the app runs from the cache, and
+   *  the folder is neither read nor written, until the link answers or the folder is chosen again. */
+  isFolderUnresponsive(): boolean {
+    return unansweredLink !== null
+  },
+
+  /** For a saved folder link that didn't answer at startup: resolves when it does, to 'ready' (now
+   *  connected — follow up with syncFromFolder) or 'needs-permission'. Null if the check fails
+   *  instead, or a folder was chosen meanwhile. Never settles if the link never answers. */
+  async whenFolderAnswers(): Promise<'ready' | 'needs-permission' | null> {
+    const link = unansweredLink
+    if (!link) return null
+    let granted: boolean
+    try {
+      granted = await link.granted
+    } catch {
+      return null
+    }
+    if (unansweredLink !== link) return null
+    unansweredLink = null
+    if (!granted) return 'needs-permission'
+    await folderSync.connect(link.dir)
     return 'ready'
   },
 
@@ -260,10 +325,15 @@ export const storage = {
   syncFromFolder(): Promise<FolderReadResult> {
     const dir = dirHandle
     if (!dir) return Promise.resolve({ ok: true, changed: new Set<string>() })
+    // Would wait forever: every request on that link does.
+    if (unansweredLink) return Promise.resolve({ ok: false, changed: new Set<string>() })
     if (reading?.dir === dir) return reading.promise
     const earlier = reading?.promise
     const promise = (async () => {
-      await earlier
+      // A read of the folder before this one, still going. Given a moment to finish what it's applying
+      // to the cache, but no longer: if that folder has stopped answering, it may never finish — and it
+      // stops changing the cache anyway, once it sees the folder has changed.
+      if (earlier) await within(earlier, LINK_ANSWER_MS)
       return reconcileFromDisk(dir)
     })()
     reading = { dir, promise }
@@ -277,10 +347,17 @@ export const storage = {
     // What the old folder was still owed, and what was known about its files, doesn't belong to a
     // different one. Re-picking the same folder keeps both, though — dropping the backlog would lose
     // edits that just haven't been written yet.
-    if (!dirHandle || !(await isSameFolder(dirHandle, handle))) {
+    const same = dirHandle ? await isSameFolder(dirHandle, handle, !unansweredLink) : false
+    if (same === false) {
       await folderSync.discard()
       await kvStore.delete(FILE_STAMPS_KEY)
+    } else if (same === null) {
+      // Can't tell — the usual case being the same folder re-picked to replace a link that stopped
+      // answering. Keep what's owed: at worst those notes get written to this folder as well, where
+      // dropping them could lose edits. The file stamps only save downloads, so they can go.
+      await kvStore.delete(FILE_STAMPS_KEY)
     }
+    unansweredLink = null
     dirHandle = handle
     await folderSync.connect(handle)
     await kvStore.set(DIR_HANDLE_KEY, handle)
@@ -376,7 +453,7 @@ export const storage = {
    *  connected folder to open a real file from, or the file can't be brought up to date right now —
    *  the caller should fall back to a download of the current version instead. */
   async openNoteFile(id: string): Promise<boolean> {
-    if (!dirHandle) return false
+    if (!dirHandle || unansweredLink) return false
     if (!(await folderSync.whenIdle())) return false
     try {
       await openNoteFileOnDisk(dirHandle, id)

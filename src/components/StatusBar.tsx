@@ -16,8 +16,11 @@ interface Props {
   folderError: boolean
   /** Saved in the cache, and the folder has been catching up for a noticeable while (a slow or remote share). */
   folderSyncing: boolean
+  /** The browser doesn't answer for the saved link to the folder, so nothing reaches it until the folder is chosen again. */
+  folderUnresponsive: boolean
   folderName: string | null
   onRetrySave: () => void
+  onChooseFolder: () => void
 }
 
 /** How long typing has to pause before the counts and size are brought up to date. */
@@ -49,7 +52,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export const StatusBar = memo(function StatusBar({ editor, note, saveStatus, folderError, folderSyncing, folderName, onRetrySave }: Props) {
+export const StatusBar = memo(function StatusBar({ editor, note, saveStatus, folderError, folderSyncing, folderUnresponsive, folderName, onRetrySave, onChooseFolder }: Props) {
   const save = useStore(saveStatus)
   const [measured, setMeasured] = useState<Measured | null>(null)
 
@@ -78,28 +81,42 @@ export const StatusBar = memo(function StatusBar({ editor, note, saveStatus, fol
   // The title is written into the file too, so it counts toward the size. Also takes the first measurement.
   useEffect(scheduleMeasure, [scheduleMeasure, note.title, note.pinned, note.pinnedOrder])
 
-  // Four states, in priority order: an edit still in the debounce window, then a save that reached
-  // the cache but couldn't reach the folder, then one the folder is still catching up on, then a
+  // Five states, in priority order: an edit still in the debounce window, then a save that reached
+  // the cache but not the folder — because the browser won't answer for the folder's link at all,
+  // or because the folder couldn't be reached — then one the folder is still catching up on, then a
   // clean save. The folder error is the one that used to be invisible — the write failed, was
   // swallowed, and the bar still read "Saved".
   const folderLabel = folderName ?? 'your notes folder'
-  const status = save === 'unsaved'
-    ? { kind: 'unsaved', label: 'Unsaved changes', title: "This edit hasn't been written yet." }
-    : folderError
-      ? {
-          kind: 'folder-error',
-          label: 'Saved in browser only',
-          title: `htmlr can't reach ${folderLabel} right now, so the files there may be out of date. `
-            + "Your notes are safe in this browser's storage, and htmlr keeps retrying. Check the folder is reachable, or retry now.",
-        }
-      : folderSyncing
-        ? {
-            kind: 'syncing',
-            label: 'Saving to folder…',
-            title: `Saved in this browser; still writing to ${folderLabel}. A remote folder can take a while. `
-              + 'Closing htmlr now is safe — it finishes the next time it opens.',
-          }
-        : { kind: 'saved', label: 'Saved', title: '' }
+  let status: { kind: string; label: string; title: string; action?: { label: string; onClick: () => void } }
+  if (save === 'unsaved') {
+    status = { kind: 'unsaved', label: 'Unsaved changes', title: "This edit hasn't been written yet." }
+  } else if (folderUnresponsive) {
+    status = {
+      kind: 'folder-error',
+      label: 'Saved in browser only',
+      title: `Chrome isn't responding to the link htmlr saved to ${folderLabel}, so nothing is being written there. `
+        + "This happens to folder links saved by an older version of Chrome. Your notes are safe in this browser's storage. "
+        + 'Choose the folder again to give Chrome a fresh link — anything not yet written to it is written then.',
+      action: { label: 'Choose folder again', onClick: onChooseFolder },
+    }
+  } else if (folderError) {
+    status = {
+      kind: 'folder-error',
+      label: 'Saved in browser only',
+      title: `htmlr can't reach ${folderLabel} right now, so the files there may be out of date. `
+        + "Your notes are safe in this browser's storage, and htmlr keeps retrying. Check the folder is reachable, or retry now.",
+      action: { label: 'Retry', onClick: onRetrySave },
+    }
+  } else if (folderSyncing) {
+    status = {
+      kind: 'syncing',
+      label: 'Saving to folder…',
+      title: `Saved in this browser; still writing to ${folderLabel}. A remote folder can take a while. `
+        + 'Closing htmlr now is safe — it finishes the next time it opens.',
+    }
+  } else {
+    status = { kind: 'saved', label: 'Saved', title: '' }
+  }
 
   const size = measured === null ? null
     : measured.bytes >= VERY_LARGE_NOTE_BYTES ? 'very-large'
@@ -113,9 +130,9 @@ export const StatusBar = memo(function StatusBar({ editor, note, saveStatus, fol
           {status.kind === 'folder-error' && <AlertTriangle size={11} />}
           {status.label}
         </span>
-        {status.kind === 'folder-error' && (
-          <button className="save-status-retry" onClick={onRetrySave} type="button">
-            Retry
+        {status.action && (
+          <button className="save-status-retry" onClick={status.action.onClick} type="button">
+            {status.action.label}
           </button>
         )}
       </span>

@@ -21,7 +21,7 @@ const NARROW_VIEWPORT_BREAKPOINT = 768
 export default function App() {
   const {
     status, folderName, isUsingFolder,
-    noteList, activeNote, saveStatus, titleConflict, openToken, folderError, folderSyncing,
+    noteList, activeNote, saveStatus, titleConflict, openToken, folderError, folderSyncing, folderUnresponsive,
     chooseDirectory, reconnect, continueWithoutFolder,
     openNote, createNote, updateTitle, updateContent, deleteNote, togglePin, reorderPinned, openNoteFile, retrySave,
     importNotes,
@@ -171,12 +171,14 @@ export default function App() {
               titleConflict={titleConflict}
               folderError={folderError}
               folderSyncing={folderSyncing}
+              folderUnresponsive={folderUnresponsive}
               folderName={folderName}
               sidebarCollapsed={sidebarCollapsed}
               onTitleChange={updateTitle}
               onContentChange={updateContent}
               onOpenFile={openNoteFile}
               onRetrySave={retrySave}
+              onChooseFolder={chooseDirectory}
             />
           ) : (
             <div className="empty-state">

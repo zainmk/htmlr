@@ -71,12 +71,14 @@ function notify(): void {
 function kick(): void {
   if (running || !dir || paused) return
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
-  running = drain(dir).then(ok => {
+  const run: Promise<void> = drain(dir).then(ok => {
+    if (running !== run) return // left behind when another folder was connected (see connect)
     running = null
     notify()
     // Work queued in the moment between the last step and here would otherwise sit until the next save.
     if (ok && hasWork()) kick()
   })
+  running = run
   notify()
 }
 
@@ -84,12 +86,15 @@ async function drain(handle: FileSystemDirectoryHandle): Promise<boolean> {
   while (dir === handle && hasWork() && !paused) {
     try {
       await step(handle)
-      error = false
     } catch {
+      // A folder that's no longer connected says nothing about how the one connected now is doing.
+      if (dir !== handle) return false
       error = true
       retryTimer ??= setTimeout(() => { retryTimer = null; kick() }, RETRY_MS)
       return false
     }
+    if (dir !== handle) return false
+    error = false
     notify()
   }
   return true
@@ -110,12 +115,16 @@ async function step(handle: FileSystemDirectoryHandle): Promise<void> {
         if (!(await notesCache.has(previousId))) await deleteNoteFile(handle, previousId)
       }
     }
+    // A step that outlived its folder only settles what that folder had, which the backlog no longer
+    // describes. Whatever it was doing is redone for the folder connected now, if still owed.
+    if (dir !== handle) return
     if (revisions.get(id) === revision) delete backlog.writes[id]
     await persist()
     return
   }
   const deletedId = backlog.deletes[0]
   if (!(await notesCache.has(deletedId))) await deleteNoteFile(handle, deletedId)
+  if (dir !== handle) return
   backlog.deletes = backlog.deletes.filter(d => d !== deletedId)
   await persist()
 }
@@ -126,6 +135,9 @@ export const folderSync = {
   async connect(handle: FileSystemDirectoryHandle): Promise<void> {
     await ensureLoaded()
     paused = true
+    // A write still going to the previous folder is left to finish on its own: if that folder has
+    // stopped answering it may never finish, and the new folder's writes mustn't wait behind it.
+    if (dir !== handle) running = null
     dir = handle
   },
 

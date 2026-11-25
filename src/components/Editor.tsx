@@ -26,6 +26,8 @@ interface Props {
   folderError: boolean
   /** Saved in the cache, and the folder has been catching up for a noticeable while (a slow or remote share). */
   folderSyncing: boolean
+  /** The browser doesn't answer for the saved link to the folder; it has to be chosen again. */
+  folderUnresponsive: boolean
   folderName: string | null
   sidebarCollapsed: boolean
   onTitleChange: (title: string) => void
@@ -34,6 +36,7 @@ interface Props {
   onContentChange: (getContent: () => string | null) => void
   onOpenFile: () => void
   onRetrySave: () => void
+  onChooseFolder: () => void
 }
 
 const extensions = [
@@ -95,7 +98,7 @@ const editorProps: UseEditorOptions['editorProps'] = {
   handlePaste: handleImagePaste,
 }
 
-export function Editor({ note, openToken, saveStatus, titleConflict, folderError, folderSyncing, folderName, sidebarCollapsed, onTitleChange, onContentChange, onOpenFile, onRetrySave }: Props) {
+export function Editor({ note, openToken, saveStatus, titleConflict, folderError, folderSyncing, folderUnresponsive, folderName, sidebarCollapsed, onTitleChange, onContentChange, onOpenFile, onRetrySave, onChooseFolder }: Props) {
   // Which note the editor's document currently holds. Tracked by openToken rather than by any
   // field of the note: note.id changes on rename (a rename isn't a note switch), and note.createdAt
   // is not unique — files copied into the folder without a data-htmlr-created attribute are all
@@ -175,8 +178,10 @@ export function Editor({ note, openToken, saveStatus, titleConflict, folderError
           saveStatus={saveStatus}
           folderError={folderError}
           folderSyncing={folderSyncing}
+          folderUnresponsive={folderUnresponsive}
           folderName={folderName}
           onRetrySave={onRetrySave}
+          onChooseFolder={onChooseFolder}
         />
       )}
     </div>
