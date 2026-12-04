@@ -14,6 +14,7 @@ const STYLE = `
     ul[data-type="taskList"] li{display:flex;gap:.5em;align-items:flex-start;margin:.25em 0}
     ul[data-type="taskList"] li>div{flex:1}
     li p{margin:0}li p+p{margin-top:.6em}
+    li[data-htmlr-gap]{list-style:none;counter-increment:list-item 0}li[data-htmlr-gap]>p:first-child{display:none}
     mark{background:#fef08a;border-radius:2px;padding:0 2px}
     a{color:#2563eb}hr{border:none;border-top:1px solid #e5e7eb;margin:2em 0}
     img{max-width:100%;border-radius:4px}

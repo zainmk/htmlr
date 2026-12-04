@@ -65,6 +65,8 @@
 }
 
 .main {
+  /* Positioned so an opened image preview can cover exactly the note pane. */
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1019,6 +1021,11 @@
 .prose-editor li p { margin: 0; }
 .prose-editor li p + p { margin-top: 0.6em; }
 
+/* A gap item (see listIndent.ts): it holds sub-points a level further in than the line above them,
+   in place of a line that isn't there. No bullet, no number, and its empty line takes no room. */
+.prose-editor li[data-htmlr-gap] { list-style: none; counter-increment: list-item 0; }
+.prose-editor li[data-htmlr-gap] > p:first-child { display: none; }
+
 /* Task list */
 .prose-editor ul[data-type="taskList"] {
   list-style: none;
@@ -1085,7 +1092,8 @@
   width: 100%;
   height: auto;
   display: block;
-  cursor: grab;
+  /* A click opens the preview; dragging still moves the image (grabbing, below). */
+  cursor: zoom-in;
 }
 
 .prose-editor .img-wrap img:active {
@@ -1118,6 +1126,51 @@
 .img-wrap.is-selected .img-resize-handle,
 .img-wrap.is-resizing .img-resize-handle {
   opacity: 1;
+}
+
+/* ── Image preview (click an image in the note) ── */
+
+/* Covers the note pane (.main); a click anywhere or Esc closes it. */
+.img-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(11, 11, 16, 0.96);
+  cursor: zoom-out;
+  outline: none;
+  animation: img-preview-in 0.14s ease;
+}
+
+/* Fallback when the note pane can't be found and the preview is drawn on the page itself. */
+body > .img-preview {
+  position: fixed;
+}
+
+@keyframes img-preview-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* As large as the pane allows, keeping its proportions. */
+.img-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.img-preview-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
 }
 
 /* Placeholder */

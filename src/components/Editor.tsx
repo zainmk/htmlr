@@ -4,13 +4,13 @@ import type { EditorView } from '@tiptap/pm/view'
 import { EditorState } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
 import TextAlign from '@tiptap/extension-text-align'
 import Highlight from '@tiptap/extension-highlight'
 import CharacterCount from '@tiptap/extension-character-count'
 import { ResizableImage } from './ResizableImage'
 import { EditorToolbar } from './EditorToolbar'
 import { EmptyNotePlaceholder } from './EmptyNotePlaceholder'
+import { IndentableListItem, IndentableTaskItem, ListIndent } from './listIndent'
 import { StatusBar } from './StatusBar'
 import { noteHtml } from './noteHtml'
 import type { Store } from '../hooks/store'
@@ -48,9 +48,15 @@ const extensions = [
       openOnClick: false,
       HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' },
     },
+    // Replaced by the version in listIndent, which can hold a level open for sub-points.
+    listItem: false,
+    // Tab in a code block indents the code, rather than doing nothing.
+    codeBlock: { enableTabIndentation: true },
   }),
+  IndentableListItem,
   TaskList,
-  TaskItem.configure({ nested: true }),
+  IndentableTaskItem.configure({ nested: true }),
+  ListIndent,
   // Inline so images flow with text — you can sit two side by side or put text beside one.
   ResizableImage.configure({ inline: true, allowBase64: true }),
   TextAlign.configure({ types: ['heading', 'paragraph'] }),
