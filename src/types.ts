@@ -1,5 +1,10 @@
 export interface Note {
+  /** The note's filename (without .html) — always the slug of its title, so it changes on rename. */
   id: string
+  /** What links to the note use (`?note=<linkId>`): unlike `id`, it never changes, and it says
+   *  nothing about the note. Notes made before links existed have none until a link to them is first
+   *  copied. */
+  linkId?: string
   title: string
   content: string
   createdAt: string

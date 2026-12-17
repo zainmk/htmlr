@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { storage, type StorageStatus, type FolderSyncState } from '../storage'
 import { usePlatform } from './usePlatform'
 import { createStore } from './store'
-import { renderNoteHtml, parseNoteHtml, filenameFor, slugify } from '../storage/noteFile'
+import { renderNoteHtml, parseNoteHtml, filenameFor, slugify, newLinkId } from '../storage/noteFile'
 import type { Note, NoteMetadata, SaveStatus } from '../types'
 
 export type AppStatus = 'checking' | 'error' | StorageStatus
@@ -22,8 +22,9 @@ function canShareFile(file: File): boolean {
   return typeof navigator !== 'undefined' && !!navigator.canShare?.({ files: [file] })
 }
 
-// Keep the open note reflected in `?note=<id>`, so it's bookmarkable and back/forward work.
-// This only resolves within the current browser + connected folder — it's not a shareable link.
+// Keep the open note reflected in `?note=<id>`, so it's bookmarkable and back/forward work. Copied
+// links use the same parameter (see noteLinkUrl). Either only resolves where the notes are — this
+// browser, or another one connected to the same folder — so neither is a way to share a note.
 function readNoteIdFromUrl(): string | null {
   return new URLSearchParams(window.location.search).get('note')
 }
@@ -34,6 +35,20 @@ function writeNoteIdToUrl(id: string | null, push: boolean): void {
   if (id) url.searchParams.set('note', id)
   else url.searchParams.delete('note')
   window.history[push ? 'pushState' : 'replaceState'](null, '', url.toString())
+}
+
+/** The link "Copy link to note" hands out: `?note=<linkId>`. Only the link id, so the link outlives a
+ *  rename and doesn't give away the note's name wherever it's pasted. */
+function noteLinkUrl(linkId: string): string {
+  const url = new URL('/', window.location.href)
+  url.searchParams.set('note', linkId)
+  return url.toString()
+}
+
+/** The note a `?note=` value points at: the note with exactly that id (the address bar's own form),
+ *  otherwise the one with that link id (a copied link). Null if there's no such note. */
+function findLinkedNote(list: NoteMetadata[], value: string): NoteMetadata | null {
+  return list.find(n => n.id === value) ?? list.find(n => n.linkId === value) ?? null
 }
 
 // Finds a free id by appending "-2", "-3", etc. to `base` if it's already taken.
@@ -122,7 +137,10 @@ export function useNotes() {
   /** A `?note=` link the cache couldn't answer when the app opened — a note made on another device,
    *  say, that so far only the folder has. The background read opens it if it turns up, as long as
    *  the note shown in its place is still the one on screen. */
-  const awaitedUrlNote = useRef<{ id: string; shownInstead: string | null } | null>(null)
+  const awaitedUrlNote = useRef<{ link: string; shownInstead: string | null } | null>(null)
+  /** Whether the first note has been opened since the app started — before that, a link handed to
+   *  the window is left in the address for that first open to pick up. */
+  const firstNoteOpened = useRef(false)
   const readRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (readRetryTimer.current) clearTimeout(readRetryTimer.current) }, [])
 
@@ -214,16 +232,19 @@ export function useNotes() {
     return run
   }, [commitPending])
 
-  // Opens the note named in the URL if it exists in the given list, otherwise the most recent note.
+  // Opens the note named in the URL if it exists in the given list, otherwise the most recent note —
+  // so a link to a note that's gone (or isn't on this device) simply opens the app.
   const openFirstNote = useCallback(async (list: NoteMetadata[]) => {
-    const urlId = readNoteIdFromUrl()
-    const targetId = urlId && list.some(n => n.id === urlId) ? urlId : list[0]?.id
+    const link = readNoteIdFromUrl()
+    const linked = link ? findLinkedNote(list, link) : null
+    const targetId = linked?.id ?? list[0]?.id
     const note = targetId ? await storage.readNote(targetId) : null
-    awaitedUrlNote.current = urlId && urlId !== targetId ? { id: urlId, shownInstead: note?.id ?? null } : null
+    awaitedUrlNote.current = link && !linked ? { link, shownInstead: note?.id ?? null } : null
     setActiveNote(note)
     setTitleConflict(false)
     markNoteOpened()
     writeNoteIdToUrl(note?.id ?? null, false)
+    firstNoteOpened.current = true
   }, [markNoteOpened])
 
   // Brings in what changed in the folder — notes added, edited or removed outside the app, or on
@@ -247,8 +268,9 @@ export function useNotes() {
     // was deleted from the folder. Undefined means leave it be.
     const open = activeNoteRef.current
     let next: Note | null | undefined
-    if (awaited && changed.has(awaited.id) && (open?.id ?? null) === awaited.shownInstead) {
-      next = await storage.readNote(awaited.id)
+    const arrived = awaited && (open?.id ?? null) === awaited.shownInstead ? findLinkedNote(list, awaited.link) : null
+    if (arrived && changed.has(arrived.id)) {
+      next = await storage.readNote(arrived.id)
     } else if (open && changed.has(open.id)) {
       const fresh = await storage.readNote(open.id)
       // Same timestamp: only the file's formatting differed, so there's nothing new to show.
@@ -382,7 +404,7 @@ export function useNotes() {
     await flushPending()
     const { id, title } = await uniqueUntitled()
     const now = new Date().toISOString()
-    const note: Note = { id, title, content: '', createdAt: now, updatedAt: now }
+    const note: Note = { id, linkId: newLinkId(), title, content: '', createdAt: now, updatedAt: now }
     await storage.writeNote(note)
     await loadNoteList()
     setActiveNote(note)
@@ -501,6 +523,54 @@ export function useNotes() {
     }))
   }, [flushPending])
 
+  // Copies a link that opens the open note (see noteLinkUrl). A note without a link id yet gets one
+  // now, saved like any other change to the note — but not counted as an edit, so the note doesn't
+  // jump to the top of the list. Resolves to whether the clipboard took the link.
+  const copyNoteLink = useCallback(async (): Promise<boolean> => {
+    const note = activeNoteRef.current
+    if (!note) return false
+    const linkId = note.linkId ?? newLinkId()
+    // Before anything is awaited, while the click that asked for it still counts as the user's own.
+    const copied = navigator.clipboard
+      ? navigator.clipboard.writeText(noteLinkUrl(linkId)).then(() => true, () => false)
+      : Promise.resolve(false)
+    if (!note.linkId) {
+      const withLink: Note = { ...note, linkId }
+      // Straight into the ref, as a title edit does, so an edit landing before the next render
+      // builds on the note with its link id rather than writing it back out without one.
+      activeNoteRef.current = withLink
+      setActiveNote(withLink)
+      pendingNote.current = { ...(pendingNote.current ?? note), linkId }
+      try {
+        await flushPending()
+      } catch {
+        // Kept on the open note, so it's saved along with the note's next edit.
+      }
+    }
+    return copied
+  }, [flushPending])
+
+  // Links into the installed app. The manifest's launch_handler asks Chrome to hand a link that's
+  // clicked while htmlr is already open to that window instead of opening another; it arrives here.
+  // A link to a note that isn't here — deleted, or not on this device — just brings htmlr forward,
+  // still showing what it was.
+  useEffect(() => {
+    window.launchQueue?.setConsumer(params => {
+      const link = params.targetURL ? new URL(params.targetURL).searchParams.get('note') : null
+      if (!link) return
+      // htmlr was started by this link, or is waiting on the folder: the first note opened is
+      // whatever the address names, so name this one.
+      if (!firstNoteOpened.current) {
+        writeNoteIdToUrl(link, false)
+        return
+      }
+      void (async () => {
+        const linked = findLinkedNote(await storage.listNotes(), link)
+        if (linked && linked.id !== activeNoteRef.current?.id) await openNote(linked.id)
+      })()
+    })
+  }, [openNote])
+
   // Retries the folder right away, both ways. It retries on its own every so often, but "is the
   // folder back yet?" deserves an answer now rather than whenever the next attempt comes round.
   const retrySave = useCallback(async () => {
@@ -529,7 +599,8 @@ export function useNotes() {
           result.skipped++ // the copy already here is the same or newer; importing would be a downgrade
           continue
         }
-        await storage.writeNote({ ...parsed, id })
+        // An older copy of the file, from before the note got a link id, mustn't take it away.
+        await storage.writeNote({ ...parsed, id, linkId: parsed.linkId ?? existing?.linkId })
         if (existing) result.updated++
         else result.added++
         lastImportedId = id
@@ -597,6 +668,6 @@ export function useNotes() {
     isUsingFolder: storage.isUsingFolder(),
     chooseDirectory, reconnect, continueWithoutFolder,
     openNote, createNote, updateTitle, updateContent, deleteNote, togglePin, reorderPinned, openNoteFile, retrySave,
-    importNotes,
+    importNotes, copyNoteLink,
   }
 }

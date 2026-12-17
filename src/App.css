@@ -494,14 +494,14 @@
   transition: background 0.12s ease, box-shadow 0.12s ease, padding 0.12s ease;
 }
 
-/* Reserve room on the right for whichever pinned control sits over this row: the export button on
+/* Reserve room on the right for whichever pinned controls sit over this row: copy-link and export on
    the top row (always) and the reset button on the lower one (only while the bar is engaged). */
 .toolbar-row--reset-gap {
   padding-right: 30px;
 }
 
 .toolbar-row--export-gap {
-  padding-right: 36px;
+  padding-right: 68px;
 }
 
 /* Highlight the quick row while a button is being dragged over it. */
@@ -600,7 +600,8 @@
   100% { opacity: 0; transform: translateY(0); }
 }
 
-/* Holds the controls pinned to the shell's top-right: the touch-only expand toggle, then export. */
+/* Holds the controls pinned to the shell's top-right: the touch-only expand toggle, copy link, then
+   export. */
 .toolbar-pinned {
   position: absolute;
   top: 6px;
@@ -642,13 +643,37 @@
   color: var(--text);
 }
 
-/* The export control: pinned to the shell's top-right, over whichever row is currently on top.
-   Sized and styled as an ordinary toolbar button (it is one) — `top: 6px` lines it up exactly with
-   the first row, since the shell's own padding is 6px. */
-/* Positioning now comes from .toolbar-pinned; this stays as the hook for tests and for the
-   right-hand gap the top row reserves. */
-.toolbar-export-btn {
+/* The pinned controls (copy link, export) are ordinary toolbar buttons; their position comes from
+   .toolbar-pinned. */
+.toolbar-pinned-btn {
   flex-shrink: 0;
+}
+
+/* "Link copied", just under the pinned corner. Solid behind it, since it sits over the note's title. */
+.toolbar-link-toast {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  background: var(--bg-elevated);
+  color: var(--success);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: toolbar-reset-toast 1.7s ease forwards;
+}
+
+.toolbar-link-toast--failed {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--danger);
 }
 
 .toolbar-quick-hint {
@@ -841,9 +866,9 @@
     --toolbar-row-h: 38px;
   }
 
-  /* Two pinned controls up there now (expand + export), both wider. */
+  /* Three pinned controls up there on touch (expand, copy link, export), all wider. */
   .toolbar-row--export-gap {
-    padding-right: 90px;
+    padding-right: 132px;
   }
 
   .toolbar-btn {
@@ -1064,11 +1089,14 @@
   color: var(--accent-hover);
   text-decoration: underline;
   text-underline-offset: 2px;
+  /* A click opens the link (in a new tab). */
+  cursor: pointer;
 }
 
 .prose-editor hr {
   border: none;
-  border-top: 1px solid var(--border);
+  /* A mid grey rather than the faint border colour, so the divider reads on the dark background. */
+  border-top: 1px solid var(--text-faint);
   margin: 1.5em 0;
 }
 

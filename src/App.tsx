@@ -24,7 +24,7 @@ export default function App() {
     noteList, activeNote, saveStatus, titleConflict, openToken, folderError, folderSyncing, folderUnresponsive,
     chooseDirectory, reconnect, continueWithoutFolder,
     openNote, createNote, updateTitle, updateContent, deleteNote, togglePin, reorderPinned, openNoteFile, retrySave,
-    importNotes,
+    importNotes, copyNoteLink,
   } = useNotes()
 
   const { canInstall, install, iosInstallHint } = usePwaInstall()
@@ -177,6 +177,7 @@ export default function App() {
               onTitleChange={updateTitle}
               onContentChange={updateContent}
               onOpenFile={openNoteFile}
+              onCopyLink={copyNoteLink}
               onRetrySave={retrySave}
               onChooseFolder={chooseDirectory}
             />

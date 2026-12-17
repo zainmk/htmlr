@@ -6,7 +6,7 @@ import {
   List, ListOrdered, ListChecks,
   Code, CodeSquare, Quote,
   AlignLeft, AlignCenter, AlignRight,
-  Link2, Link2Off, Minus,
+  Link, Link2, Link2Off, Minus,
   Undo2, Redo2, ExternalLink, RotateCcw, Check, ChevronDown, ChevronUp,
 } from 'lucide-react'
 import { ShortcutMenu } from './ShortcutMenu'
@@ -19,11 +19,13 @@ import {
 interface Props {
   editor: Editor
   onOpenFile: () => void
+  /** Copies a link that opens this note; resolves to whether the clipboard took it. */
+  onCopyLink: () => Promise<boolean>
 }
 
 // A single toolbar button. `group` drives where dividers fall in the master toolbar; `rightAligned`
-// marks the one button (open-file) lifted out of the rows entirely and pinned to the shell's
-// top-right, so it's always on the row that's visible at rest.
+// marks the buttons (copy link, open file) lifted out of the rows entirely and pinned to the shell's
+// top-right, so they're always on the row that's visible at rest.
 interface ToolItem {
   id: string
   group: number
@@ -58,6 +60,7 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   alignCenter: 'Center the text.',
   alignRight: 'Align the text to the right.',
   link: 'Add, edit, or remove a link on the selection.',
+  copyLink: 'Copy a link that opens this note in htmlr — from a calendar event or a task, say. It keeps working if the note is renamed.',
   openFile: "Open this note's saved .html file in a new tab.",
 }
 
@@ -89,7 +92,7 @@ function insertIndexAt(rowEl: HTMLElement, clientX: number): number {
 
 // Memoized, and fed by useEditorState below rather than by its parent re-rendering: saves used to
 // re-render the editor and with it this whole toolbar, which was most of what a re-render cost.
-export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }: Props) {
+export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile, onCopyLink }: Props) {
   // What the buttons show for the current selection. Worked out on every editor change, but the
   // toolbar only re-renders when one of these actually flips. TipTap doesn't re-render on its own,
   // so before this the buttons only caught up whenever something else happened to re-render them.
@@ -131,6 +134,8 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
   const [touchExpanded, setTouchExpanded] = useState(false)
   const [holding, setHolding] = useState(false)
   const [justReset, setJustReset] = useState(false)
+  // The confirmation under the copy-link button. `key` restarts its animation on a second copy.
+  const [linkCopied, setLinkCopied] = useState<{ ok: boolean; key: number } | null>(null)
   const [hover, setHover] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -153,6 +158,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
   const suppressClick = useRef(false)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const resetToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const linkCopiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const expandTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -203,6 +209,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
     if (longPressTimer.current) clearTimeout(longPressTimer.current)
     if (resetTimer.current) clearTimeout(resetTimer.current)
     if (resetToastTimer.current) clearTimeout(resetToastTimer.current)
+    if (linkCopiedTimer.current) clearTimeout(linkCopiedTimer.current)
     if (expandTimer.current) clearTimeout(expandTimer.current)
   }, [])
 
@@ -290,6 +297,14 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
     resetToastTimer.current = setTimeout(() => setJustReset(false), 1700)
   }
 
+  const copyLink = () => {
+    void onCopyLink().catch(() => false).then(ok => {
+      setLinkCopied({ ok, key: Date.now() })
+      if (linkCopiedTimer.current) clearTimeout(linkCopiedTimer.current)
+      linkCopiedTimer.current = setTimeout(() => setLinkCopied(null), 1700)
+    })
+  }
+
   const setLink = () => {
     const prev = editor.getAttributes('link').href ?? ''
     const url = window.prompt('URL', prev)
@@ -334,6 +349,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
       action: setLink, isActive: state.link,
     },
 
+    { id: 'copyLink', group: 7, icon: <Link size={sz} />, label: 'Copy link to note', action: copyLink, rightAligned: true },
     { id: 'openFile', group: 7, icon: <ExternalLink size={sz} />, label: 'Open saved .html file', action: onOpenFile, rightAligned: true },
   ]
   const itemsById = new Map(items.map(item => [item.id, item]))
@@ -458,8 +474,9 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
   })
   if (dropIndex === quickItems.length) quickChildren.push(insertMarker('ins-end'))
 
-  // Master row content: every button with group dividers. The right-aligned tool is skipped — it's
-  // pinned to the shell instead (see exportBtn below), so it stays put whichever row is showing.
+  // Master row content: every button with group dividers. The right-aligned tools are skipped —
+  // they're pinned to the shell instead (see pinnedItems below), so they stay put whichever row is
+  // showing.
   const masterNodes: React.ReactNode[] = []
   let prevGroup: number | null = null
   for (const item of items) {
@@ -468,7 +485,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
     prevGroup = item.group
     masterNodes.push(renderBtn(item, 'master'))
   }
-  const exportItem = items.find(i => i.rightAligned)
+  const pinnedItems = items.filter(i => i.rightAligned)
 
   const menuItem = menu ? itemsById.get(menu.id) : null
 
@@ -477,7 +494,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
   // the pointer as you reach for it: with nothing favorited the master row holds its place and the
   // empty quick row drops in below; once tools are favorited the quick row holds its place and the
   // master row pops out below instead.
-  // The top row is always the one showing at rest, so the export control lives there permanently and
+  // The top row is always the one showing at rest, so the pinned controls live there permanently and
   // the reset control lives on the lower row — the one that's only revealed on hover. Each row
   // reserves the right-hand space for whichever of the two sits over it.
   const masterIsTop = quickIsEmpty
@@ -548,17 +565,23 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
               {touchExpanded ? <ChevronUp size={sz} /> : <ChevronDown size={sz} />}
             </button>
           )}
-          {exportItem && (
+          {pinnedItems.map(item => (
             <button
-              className="toolbar-btn toolbar-export-btn"
-              onClick={() => runTool(exportItem.action)}
-              onContextMenu={e => { e.preventDefault(); openMenuAt(exportItem.id, e.currentTarget) }}
-              {...longPressHandlers(exportItem.id)}
-              aria-label={exportItem.label}
+              key={item.id}
+              className="toolbar-btn toolbar-pinned-btn"
+              onClick={() => runTool(item.action)}
+              onContextMenu={e => { e.preventDefault(); openMenuAt(item.id, e.currentTarget) }}
+              {...longPressHandlers(item.id)}
+              aria-label={item.label}
               type="button"
             >
-              {exportItem.icon}
+              {item.icon}
             </button>
+          ))}
+          {linkCopied && (
+            <div key={linkCopied.key} className={`toolbar-link-toast ${linkCopied.ok ? '' : 'toolbar-link-toast--failed'}`} role="status">
+              {linkCopied.ok ? <><Check size={12} />Link copied</> : "Couldn't copy the link"}
+            </div>
           )}
         </div>
 
@@ -606,7 +629,7 @@ export const EditorToolbar = memo(function EditorToolbar({ editor, onOpenFile }:
           onClose={closeMenu}
           canAssignShortcuts={platform.canAssignShortcuts}
           // Stands in for the drag-and-drop that only works where dragging does. The right-aligned
-          // tool is pinned to the shell permanently, so favouriting it is a no-op.
+          // tools are pinned to the shell permanently, so favouriting them is a no-op.
           inQuick={quickIds.includes(menu.id)}
           onToggleQuick={platform.canUseHtml5Drag || menuItem.rightAligned ? undefined : () => toggleQuick(menu.id)}
         />

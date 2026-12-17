@@ -57,8 +57,8 @@ let reading: { dir: FileSystemDirectoryHandle; promise: Promise<FolderReadResult
 
 // Explicit projection: it drops `content` (the point of NoteMetadata), so every new field the
 // sidebar needs has to be listed here or it silently never arrives.
-function toMetadata({ id, title, createdAt, updatedAt, pinned, pinnedOrder }: Note): NoteMetadata {
-  return { id, title, createdAt, updatedAt, pinned, pinnedOrder }
+function toMetadata({ id, linkId, title, createdAt, updatedAt, pinned, pinnedOrder }: Note): NoteMetadata {
+  return { id, linkId, title, createdAt, updatedAt, pinned, pinnedOrder }
 }
 
 /** Metadata for every cached note, kept in memory. The list is rebuilt after every save, and reading
@@ -98,9 +98,12 @@ function idIsFree(id: string, self: Note, all: Note[], claimed: Set<string>): bo
 
 const time = (iso: string) => new Date(iso).getTime()
 
+// Every field the file carries — a link id added on another device doesn't change updatedAt (it
+// isn't an edit), so without it here that note's links would never work on this one.
 function sameNote(a: Note, b: Note): boolean {
   return a.title === b.title && a.content === b.content && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt && !!a.pinned === !!b.pinned && a.pinnedOrder === b.pinnedOrder
+    && a.linkId === b.linkId
 }
 
 async function forEachConcurrently<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {

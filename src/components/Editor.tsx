@@ -35,6 +35,8 @@ interface Props {
    *  serialising the document. Returns null if the editor is gone — meaning "nothing to apply". */
   onContentChange: (getContent: () => string | null) => void
   onOpenFile: () => void
+  /** Copies a link that opens this note; resolves to whether the clipboard took it. */
+  onCopyLink: () => Promise<boolean>
   onRetrySave: () => void
   onChooseFolder: () => void
 }
@@ -45,6 +47,8 @@ const extensions = [
   StarterKit.configure({
     heading: { levels: [1, 2, 3] },
     link: {
+      // Clicks are handled by openClickedLink below instead, which opens the page without
+      // giving it a handle back on this tab.
       openOnClick: false,
       HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' },
     },
@@ -97,14 +101,34 @@ function handleImagePaste(view: EditorView, event: ClipboardEvent): boolean {
   return true
 }
 
+// A click on a link to a website opens it in a new tab. Shift+click is left to the browser, and a
+// drag across a link still selects it (ProseMirror only reports a click when the mouse stayed put).
+// Images have their own click — the preview — even when they're inside a link.
+function openClickedLink(view: EditorView, _pos: number, event: MouseEvent): boolean {
+  if (event.button !== 0 || event.shiftKey || !(event.target instanceof Element)) return false
+  if (event.target.closest('.img-wrap')) return false
+  const link = event.target.closest('a[href]')
+  if (!link || !view.dom.contains(link)) return false
+  let url: URL
+  try {
+    url = new URL(link.getAttribute('href')!, window.location.href)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  window.open(url.href, '_blank', 'noopener,noreferrer')
+  return true
+}
+
 // Defined once, not inline: TipTap compares its options by reference on every render, and a fresh
 // object here made it reapply all of them to the live editor each time the component re-rendered.
 const editorProps: UseEditorOptions['editorProps'] = {
   attributes: { class: 'prose-editor' },
   handlePaste: handleImagePaste,
+  handleClick: openClickedLink,
 }
 
-export function Editor({ note, openToken, saveStatus, titleConflict, folderError, folderSyncing, folderUnresponsive, folderName, sidebarCollapsed, onTitleChange, onContentChange, onOpenFile, onRetrySave, onChooseFolder }: Props) {
+export function Editor({ note, openToken, saveStatus, titleConflict, folderError, folderSyncing, folderUnresponsive, folderName, sidebarCollapsed, onTitleChange, onContentChange, onOpenFile, onCopyLink, onRetrySave, onChooseFolder }: Props) {
   // Which note the editor's document currently holds. Tracked by openToken rather than by any
   // field of the note: note.id changes on rename (a rename isn't a note switch), and note.createdAt
   // is not unique — files copied into the folder without a data-htmlr-created attribute are all
@@ -154,7 +178,7 @@ export function Editor({ note, openToken, saveStatus, titleConflict, folderError
     <div className="editor-pane">
       {editor && (
         <div className="toolbar-dock">
-          <EditorToolbar editor={editor} onOpenFile={onOpenFile} />
+          <EditorToolbar editor={editor} onOpenFile={onOpenFile} onCopyLink={onCopyLink} />
         </div>
       )}
 

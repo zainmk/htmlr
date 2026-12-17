@@ -31,6 +31,15 @@ export function slugify(title: string): string {
   return slug || 'untitled'
 }
 
+/** A fresh permanent id for links to a note (see Note.linkId): 12 random lowercase letters and
+ *  digits — URL-safe as is, and far too many combinations for two notes to ever share one. */
+export function newLinkId(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), b => alphabet[b % alphabet.length]).join('')
+}
+
+const LINK_ID = /^[a-z0-9]{6,32}$/
+
 export function filenameFor(id: string): string {
   return `${id}.html`
 }
@@ -40,8 +49,9 @@ export function renderNoteHtml(note: Note): string {
   const displayTitle = escapeHtml(note.title || 'Untitled')
   const pinnedAttr = note.pinned ? ' data-htmlr-pinned="true"' : ''
   const pinOrderAttr = note.pinned && note.pinnedOrder != null ? ` data-htmlr-pin-order="${note.pinnedOrder}"` : ''
+  const linkAttr = note.linkId ? ` data-htmlr-link-id="${escapeHtml(note.linkId)}"` : ''
   return `<!DOCTYPE html>
-<html lang="en" data-htmlr-title="${escapeHtml(note.title)}" data-htmlr-created="${note.createdAt}" data-htmlr-updated="${note.updatedAt}"${pinnedAttr}${pinOrderAttr}>
+<html lang="en" data-htmlr-title="${escapeHtml(note.title)}" data-htmlr-created="${note.createdAt}" data-htmlr-updated="${note.updatedAt}"${linkAttr}${pinnedAttr}${pinOrderAttr}>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -83,6 +93,8 @@ export function parseNoteHtml(html: string, id: string): Note | null {
     .join('')
 
   const note: Note = { id, title, content, createdAt, updatedAt }
+  const linkId = root.getAttribute('data-htmlr-link-id')
+  if (linkId && LINK_ID.test(linkId)) note.linkId = linkId
   if (root.getAttribute('data-htmlr-pinned') === 'true') {
     note.pinned = true
     const order = root.getAttribute('data-htmlr-pin-order')

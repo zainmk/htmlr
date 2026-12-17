@@ -4,6 +4,7 @@
   "description": "A WYSIWYG .html editor that saves files as 'notes', all stored locally on device.",
   "start_url": "/",
   "display": "standalone",
+  "launch_handler": { "client_mode": ["focus-existing", "auto"] },
   "background_color": "#0b0b10",
   "theme_color": "#0b0b10",
   "icons": [
